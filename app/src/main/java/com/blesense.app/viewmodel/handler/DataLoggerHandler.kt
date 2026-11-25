@@ -613,6 +613,10 @@ class DataLoggerHandler(
                             RetrofitClient.cloudflareInstance.sendSensorDataBatch(batch)
                         } catch (e: Exception) {
                             Log.w(TAG, "Cloudflare upload chunk $index error (ignored): ${e.message}")
+                            // If upload failed, the local PC tunnel URL may have changed; silently re-sync
+                            try {
+                                RetrofitClient.syncTunnelUrl(context)
+                            } catch (_: Exception) {}
                         }
                     }
 

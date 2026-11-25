@@ -23,6 +23,10 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import com.blesense.app.api.RetrofitClient
 import androidx.activity.viewModels
 import androidx.navigation.compose.rememberNavController
 import androidx.compose.foundation.layout.fillMaxSize
@@ -86,6 +90,12 @@ class MainActivity : ComponentActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        
+        // Asynchronously discover and sync the active local PC Cloudflare tunnel URL
+        RetrofitClient.initFromCache(applicationContext)
+        lifecycleScope.launch(Dispatchers.IO) {
+            RetrofitClient.syncTunnelUrl(applicationContext)
+        }
         
         // Pre-initialize theme based on saved preference or system theme to avoid flicker
         val isSystemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES

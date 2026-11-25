@@ -49,7 +49,9 @@ import com.blesense.app.viewmodel.BluetoothScanViewModel
 import com.blesense.app.viewmodel.BluetoothScanViewModelFactory
 import com.blesense.app.model.SensorData
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -926,7 +928,7 @@ class RobotControlViewModel : ViewModel() {
     val driveDirection: StateFlow<String> = _driveDirection.asStateFlow()
 
     @Volatile
-    private var lastSentCommand: String? = null
+    private var lastLoggedCommand: String? = null
 
     // Drive states
     @Volatile
@@ -941,34 +943,25 @@ class RobotControlViewModel : ViewModel() {
     private val _commandLogs = MutableStateFlow<List<String>>(emptyList())
     val commandLogs: StateFlow<List<String>> = _commandLogs.asStateFlow()
 
-    // Using CONFLATED capacity to ensure only the LATEST command is kept in the queue.
-    // This prevents a command backlog if Bluetooth transmission is slower than user input.
-    private val commandChannel = Channel<String>(capacity = Channel.CONFLATED)
+    // Continuous streaming jobs (100ms interval while holding)
+    private var continuousDriveJob: Job? = null
+    @Volatile
+    private var activeDriveCommand: String? = null
+
+    private var continuousHornJob: Job? = null
 
     init {
         updateConnectionStatus()
-        startCommandProcessor()
-    }
-
-    private fun startCommandProcessor() {
-        viewModelScope.launch(Dispatchers.IO) {
-            for (command in commandChannel) {
-                processSendCommand(command)
-                // Small yielding delay to prevent motor/serial jitter
-                delay(5)
-            }
-        }
     }
 
     fun stopRobotImmediate() {
+        stopContinuousDrive()
         isForward = false
         isBackward = false
         isLeft = false
         isRight = false
         _driveDirection.value = "STOP"
-        lastSentCommand = "S"
-        // Drain / purge any queued commands so nothing old executes
-        while (commandChannel.tryReceive().isSuccess) {}
+        lastLoggedCommand = "S"
 
         // Send STOP via dedicated background thread so it is never cancelled if viewModelScope dies
         Thread {
@@ -1039,11 +1032,10 @@ class RobotControlViewModel : ViewModel() {
 
         if (activeCommands.isEmpty()) {
             // User released all controls -> INSTANT STOP
+            stopContinuousDrive()
             stopRobotImmediate()
         } else {
             val cmd = activeCommands.joinToString("")
-            sendCommand(cmd)
-
             _driveDirection.value = when {
                 isForward && isLeft -> "FORWARD_LEFT"
                 isForward && isRight -> "FORWARD_RIGHT"
@@ -1054,6 +1046,61 @@ class RobotControlViewModel : ViewModel() {
                 isLeft -> "LEFT"
                 isRight -> "RIGHT"
                 else -> "STOP"
+            }
+            startContinuousDrive(cmd)
+        }
+    }
+
+    /**
+     * Continuously transmits the active drive command every 100ms until released.
+     */
+    private fun startContinuousDrive(cmd: String) {
+        val changed = (activeDriveCommand != cmd)
+        activeDriveCommand = cmd
+
+        if (continuousDriveJob?.isActive == true) {
+            if (changed) {
+                // Immediately dispatch the new direction without waiting for next tick
+                viewModelScope.launch(Dispatchers.IO) {
+                    dispatchRawCommand(cmd)
+                }
+            }
+            return
+        }
+
+        continuousDriveJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                val current = activeDriveCommand ?: break
+                dispatchRawCommand(current)
+                delay(100L) // 100ms continuous streaming interval
+            }
+        }
+    }
+
+    private fun stopContinuousDrive() {
+        activeDriveCommand = null
+        continuousDriveJob?.cancel()
+        continuousDriveJob = null
+    }
+
+    /**
+     * Controls continuous Horn ('H') transmission every 100ms while held,
+     * and immediately sends 'C' (cancel/off) upon release.
+     */
+    fun setHornPressed(pressed: Boolean) {
+        continuousHornJob?.cancel()
+        continuousHornJob = null
+
+        if (pressed) {
+            continuousHornJob = viewModelScope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    dispatchRawCommand("H")
+                    delay(100L) // 100ms interval while held
+                }
+            }
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                dispatchRawCommand("C")
             }
         }
     }
@@ -1070,11 +1117,13 @@ class RobotControlViewModel : ViewModel() {
         val connected = BluetoothConnectionManager.isConnected()
         _isConnected.value = connected
         if (!connected) {
-            lastSentCommand = null
+            lastLoggedCommand = null
         }
     }
 
     fun disconnectRobot() {
+        stopContinuousDrive()
+        continuousHornJob?.cancel()
         stopRobotImmediate()
         viewModelScope.launch(Dispatchers.IO) {
             delay(50) // Brief time for "S" to hit the wire
@@ -1092,49 +1141,46 @@ class RobotControlViewModel : ViewModel() {
             stopRobotImmediate()
             return
         }
-        // Purge old command and enqueue new
-        while (commandChannel.tryReceive().isSuccess) {}
-        commandChannel.trySend(command)
+        viewModelScope.launch(Dispatchers.IO) {
+            dispatchRawCommand(command)
+        }
     }
 
-    private fun processSendCommand(command: String) {
+    private fun dispatchRawCommand(command: String): Boolean {
         try {
             if (!isBluetoothConnected()) {
                 _isConnected.value = false
-                lastSentCommand = null
-                return
+                return false
             }
-
-            if (command == lastSentCommand) return
 
             val success = BluetoothConnectionManager.sendCommand(command)
             if (success) {
-                val current = _commandLogs.value.toMutableList()
-                current.add(0, "> $command")
-                if (current.size > 5) current.removeAt(5)
-                _commandLogs.value = current
-
-                lastSentCommand = command
+                if (command != lastLoggedCommand) {
+                    lastLoggedCommand = command
+                    val current = _commandLogs.value.toMutableList()
+                    current.add(0, "> $command")
+                    if (current.size > 5) current.removeAt(5)
+                    _commandLogs.value = current
+                }
                 _isConnected.value = true
+                return true
             } else {
                 _isConnected.value = false
-                lastSentCommand = null
+                return false
             }
         } catch (e: Exception) {
             Log.e("RobotCommand", "Failed to send command $command", e)
             BluetoothConnectionManager.disconnect()
             _isConnected.value = false
-            lastSentCommand = null
+            return false
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        stopContinuousDrive()
+        continuousHornJob?.cancel()
         stopRobotImmediate()
-        // Ensure stop is physically dispatched to socket even when viewModel is cleared on popBackStack
-        Thread {
-            BluetoothConnectionManager.sendStopCommandImmediate()
-        }.start()
     }
 }
 
@@ -2201,15 +2247,15 @@ fun RobotControlScreen(
                             while (true) {
                                 awaitFirstDown(requireUnconsumed = false)
                                 hornPressed = true
-                                viewModel.sendCommand("H")
+                                viewModel.setHornPressed(true)
                                 waitForUpOrCancellation()
                                 hornPressed = false
-                                viewModel.sendCommand("C")
+                                viewModel.setHornPressed(false)
                             }
                         }
                     } finally {
                         hornPressed = false
-                        viewModel.sendCommand("C")
+                        viewModel.setHornPressed(false)
                     }
                 }
         ) {
