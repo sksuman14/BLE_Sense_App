@@ -40,7 +40,10 @@ interface BackendService {
     suspend fun sendSensorData(@Body packet: SensorPacket): Response<Void>
 
     @POST("api/packets")
-    suspend fun sendSensorDataBatch(@Body packets: List<SensorPacket>): Response<Void>
+    suspend fun sendSensorDataBatch(
+        @Body packets: List<SensorPacket>,
+        @retrofit2.http.Header("X-Local-Uploaded") localUploaded: String? = null
+    ): Response<Void>
 
     // Cloudflare specific endpoint
     @POST("api/packets")

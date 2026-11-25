@@ -607,18 +607,23 @@ class DataLoggerHandler(
                         SensorPacket(sensorData.timestamp, dataMap)
                     }
 
-                    // Non-blocking Cloudflare upload in background so tunnel timeouts don't block Render
-                    launch {
-                        try {
-                            RetrofitClient.cloudflareInstance.sendSensorDataBatch(batch)
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Cloudflare upload chunk $index error (ignored): ${e.message}")
-                            // If upload failed, the local PC tunnel URL may have changed; silently re-sync
-                            try {
-                                RetrofitClient.syncTunnelUrl(context)
-                            } catch (_: Exception) {}
+                    // Attempt direct upload to local PC via Cloudflare tunnel first (with a 3s timeout)
+                    var localUploadSuccess = false
+                    try {
+                        withTimeoutOrNull(3000L) {
+                            val cfRes = RetrofitClient.cloudflareInstance.sendSensorDataBatch(batch)
+                            localUploadSuccess = cfRes.isSuccessful
                         }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Direct local upload failed, requesting Render proactive mirroring: ${e.message}")
+                        // If upload failed, the local PC tunnel URL may have changed; silently re-sync
+                        try {
+                            RetrofitClient.syncTunnelUrl(context)
+                        } catch (_: Exception) {}
                     }
+
+                    // Tell Render whether local PC already received this batch
+                    val localHeaderValue = if (localUploadSuccess) "true" else "false"
 
                     // Exponential backoff retry loop (up to 3 attempts per chunk) for main Render backend
                     var uploadSuccess = false
@@ -626,7 +631,7 @@ class DataLoggerHandler(
                     while (!uploadSuccess && attempt < 3) {
                         attempt++
                         try {
-                            val renderRes = RetrofitClient.renderInstance.sendSensorDataBatch(batch)
+                            val renderRes = RetrofitClient.renderInstance.sendSensorDataBatch(batch, localHeaderValue)
                             if (renderRes.isSuccessful) {
                                 uploadSuccess = true
                             } else {
