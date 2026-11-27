@@ -12,8 +12,8 @@ android {
         applicationId = "com.blesense.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 26  // Increment version for Play Store update
-        versionName = "1.2.4"
+        versionCode = 27  // Increment version for Play Store update
+        versionName = "1.2.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

@@ -573,14 +573,13 @@ fun DataLoggerScreen(
                         activeTimeoutJob.value = coroutineScope.launch {
                             // 1. Prime scanner: ensure BLE scan is 100% active and healthy in native HAL
                             viewModel.prepareForDataCapture()
-                            delay(150L)
+                            delay(100L)
 
-                            // 2. Pulse trigger for 750ms (~25-35 advertise packets)
-                            // Stopping before 1.0s ensures phone radio Tx is completely OFF
-                            // before the hardware finishes its 2.0s flash setup and blasts Bundle 1!
-                            viewModel.startTrigger(loggerConfig.getDataCommand, loggerConfig.advertiserAddress, 750L)
+                            // 2. Continuous trigger for 4.0s: ensures hardware catches trigger within its scan window.
+                            // The instant the device starts transmitting, the trigger is automatically stopped.
+                            viewModel.startTrigger(loggerConfig.getDataCommand, loggerConfig.advertiserAddress, 4000L)
                             
-                            // Monitor for incoming data; if no packets after 3.0s, send another quick pulse
+                            // Monitor for incoming data; if no packets after 4.5s, send single resilient retry pulse
                             var elapsedMs = 0
                             while (isActive && elapsedMs < 15000) {
                                 delay(200)
@@ -591,10 +590,10 @@ fun DataLoggerScreen(
                                     break 
                                 }
 
-                                // Retry chirp pulse every 3 seconds if no data has started yet
-                                if (elapsedMs % 3000 == 0 && viewModel.capturedCount.value == 0) {
-                                    android.util.Log.d("BLE", "No response yet, sending retry trigger pulse...")
-                                    viewModel.startTrigger(loggerConfig.getDataCommand, loggerConfig.advertiserAddress, 600L)
+                                // Single resilient retry pulse if hardware was in deep sleep
+                                if (elapsedMs == 4600 && viewModel.capturedCount.value == 0) {
+                                    android.util.Log.d("BLE", "No response after 4.5s, sending retry trigger pulse...")
+                                    viewModel.startTrigger(loggerConfig.getDataCommand, loggerConfig.advertiserAddress, 3500L)
                                 }
                             }
                             

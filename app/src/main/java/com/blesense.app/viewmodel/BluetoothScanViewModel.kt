@@ -332,6 +332,10 @@ class BluetoothScanViewModel(private val context: Context) : ViewModel() {
 
             // FAST PATH: DataLogger BigAdv packets (240+ bytes) bypass all discovery checks & blocking IPC
             if (hasBigAdv) {
+                // Instantly shut down trigger advertising the moment hardware begins transmitting packets
+                if (triggerJob != null) {
+                    stopTrigger()
+                }
                 val fastName = scanRecord.deviceName?.ifBlank { null }
                     ?: deviceNameCache[deviceAddress]
                     ?: "DataLogger"
@@ -827,7 +831,8 @@ class BluetoothScanViewModel(private val context: Context) : ViewModel() {
             interval = BleAdvertisingInterval.INTERVAL_LOW,
             txPowerLevel = BleTxPowerLevel.TX_POWER_HIGH,
             connectable = false,
-            timeout = 0
+            timeout = 0,
+            legacyMode = true
         )
 
         val config = BleAdvertisingConfig(
@@ -887,7 +892,8 @@ class BluetoothScanViewModel(private val context: Context) : ViewModel() {
             interval = BleAdvertisingInterval.INTERVAL_LOW,
             txPowerLevel = BleTxPowerLevel.TX_POWER_HIGH,
             connectable = false,
-            timeout = 5000
+            timeout = 5000,
+            legacyMode = true
         )
 
         val data = BleAdvertisingData(
