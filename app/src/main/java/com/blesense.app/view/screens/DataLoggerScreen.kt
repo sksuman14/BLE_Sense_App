@@ -714,7 +714,14 @@ fun DataLoggerScreen(
 
             // ── Dashboard Upload ───────────────────────────────────────────
             Button(
-                onClick = { viewModel.uploadCapturedDataToDashboard(loggerConfig.deviceId, loggerConfig.advertiserAddress ?: "") },
+                onClick = {
+                    val uploadDateTime = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US).format(Date())
+                    viewModel.uploadCapturedDataToDashboard(
+                        deviceId = loggerConfig.deviceId,
+                        address = loggerConfig.advertiserAddress ?: "",
+                        uploadTime = uploadDateTime
+                    )
+                },
                 modifier = Modifier.fillMaxWidth().height(50.dp),
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(

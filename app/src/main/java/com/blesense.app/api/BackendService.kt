@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
 @Keep
 data class SensorPacket(
     @SerializedName("timestamp")
-    val timestamp: Long,
+    val timestamp: Long? = null,
     @SerializedName("data")
     val data: Map<String, Any>
 )
@@ -42,7 +42,9 @@ interface BackendService {
     @POST("api/packets")
     suspend fun sendSensorDataBatch(
         @Body packets: List<SensorPacket>,
-        @retrofit2.http.Header("X-Local-Uploaded") localUploaded: String? = null
+        @retrofit2.http.Header("X-Local-Uploaded") localUploaded: String? = null,
+        @retrofit2.http.Header("X-Upload-Time") uploadTime: String? = null,
+        @retrofit2.http.Header("X-API-Key") apiKey: String? = null
     ): Response<Void>
 
     // Cloudflare specific endpoint
@@ -50,7 +52,10 @@ interface BackendService {
     suspend fun sendSensorDataCloudflare(@Body packet: SensorPacket): Response<Void>
 
     @POST("api/packets")
-    suspend fun sendSensorDataBatchCloudflare(@Body packets: List<SensorPacket>): Response<Void>
+    suspend fun sendSensorDataBatchCloudflare(
+        @Body packets: List<SensorPacket>,
+        @retrofit2.http.Header("X-Upload-Time") uploadTime: String? = null
+    ): Response<Void>
 
     // Dynamic tunnel discovery
     @GET("api/system/tunnel")
@@ -59,6 +64,7 @@ interface BackendService {
 
 object RetrofitClient {
     const val RENDER_BASE_URL = "https://ble-sense-rqnu.onrender.com/"
+    const val AWS_BASE_URL = "https://pfo7aw3g62.execute-api.ap-south-1.amazonaws.com/"
     private const val PREFS_NAME = "ble_sense_tunnel_prefs"
     private const val KEY_TUNNEL_URL = "cached_tunnel_url"
 
@@ -82,6 +88,15 @@ object RetrofitClient {
     val renderInstance: BackendService by lazy {
         Retrofit.Builder()
             .baseUrl(RENDER_BASE_URL)
+            .client(okHttpClient)
+            .addConverterFactory(GsonConverterFactory.create())
+            .build()
+            .create(BackendService::class.java)
+    }
+
+    val awsInstance: BackendService by lazy {
+        Retrofit.Builder()
+            .baseUrl(AWS_BASE_URL)
             .client(okHttpClient)
             .addConverterFactory(GsonConverterFactory.create())
             .build()

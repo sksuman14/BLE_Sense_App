@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -8,13 +10,24 @@ android {
     namespace = "com.blesense.app"
     compileSdk = 36
 
+    val localProps = Properties()
+    val localPropsFile = rootProject.file("local.properties")
+    if (localPropsFile.exists()) {
+        localPropsFile.inputStream().use { localProps.load(it) }
+    }
+    val awsIngestionApiKey = (localProps.getProperty("AWS_INGESTION_API_KEY")
+        ?: project.findProperty("AWS_INGESTION_API_KEY") as String?
+        ?: System.getenv("AWS_INGESTION_API_KEY")
+        ?: "").replace("\\", "\\\\").replace("\"", "\\\"")
+
     defaultConfig {
         applicationId = "com.blesense.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 27  // Increment version for Play Store update
-        versionName = "1.2.5"
+        versionCode = 28  // Increment version for Play Store update
+        versionName = "1.2.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "AWS_INGESTION_API_KEY", "\"$awsIngestionApiKey\"")
     }
 
     val releaseStorePassword = project.findProperty("RELEASE_STORE_PASSWORD") as String?

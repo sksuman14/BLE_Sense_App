@@ -169,8 +169,8 @@ class BluetoothScanViewModel(private val context: Context) : ViewModel() {
     fun resetStepCounter(address: String? = null) = stepCounterHandler.resetSteps(address)
     fun toggleStepCounterPause(address: String? = null) = stepCounterHandler.togglePause(address)
     fun selectStepCounterDevice(address: String) = stepCounterHandler.selectDevice(address)
-    fun uploadCapturedDataToDashboard(deviceId: String, address: String) =
-        dataLoggerHandler.uploadCapturedDataToDashboard(deviceId, address)
+    fun uploadCapturedDataToDashboard(deviceId: String, address: String, uploadTime: String? = null) =
+        dataLoggerHandler.uploadCapturedDataToDashboard(deviceId, address, uploadTime)
     fun flushPendingDataLoggerPackets() =
         dataLoggerHandler.flushPendingDataLoggerPackets()
 

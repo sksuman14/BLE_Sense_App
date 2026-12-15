@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import android.util.SparseArray
+import com.blesense.app.BuildConfig
 import com.blesense.app.api.RetrofitClient
 import com.blesense.app.api.SensorPacket
 import com.blesense.app.model.BluetoothDeviceModel
@@ -584,11 +585,22 @@ class DataLoggerHandler(
         }
     }
 
-    fun uploadCapturedDataToDashboard(deviceId: String, address: String) {
+    private fun formatCurrentUploadDateTime(timeMs: Long = System.currentTimeMillis()): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", java.util.Locale.US)
+        return sdf.format(java.util.Date(timeMs))
+    }
+
+    fun uploadCapturedDataToDashboard(deviceId: String, address: String, uploadTime: String? = null) {
         val history = devicePacketStorage[deviceId]?.let { synchronized(it) { ArrayList(it) } }
             ?: dataLoggerPacketHistory.value[deviceId]
             ?: return
         if (history.isEmpty()) return
+
+        // Use the single date & time captured at Upload button click for every chunk in this upload session
+        val resolvedUploadTime = uploadTime?.takeIf { it.isNotBlank() } ?: formatCurrentUploadDateTime()
+        val awsApiKey = BuildConfig.AWS_INGESTION_API_KEY.takeIf { it.isNotBlank() }
+
+        Log.d(TAG, "Starting dashboard upload for device=$deviceId (${history.size} packets) with X-Upload-Time=$resolvedUploadTime")
 
         coroutineScope.launch(Dispatchers.IO) {
             try {
@@ -604,14 +616,17 @@ class DataLoggerHandler(
                             "deviceId" to sensorData.deviceId,
                             "rawData" to sensorData.rawDataHex
                         )
-                        SensorPacket(sensorData.timestamp, dataMap)
+                        SensorPacket(timestamp = null, data = dataMap)
                     }
 
                     // Attempt direct upload to local PC via Cloudflare tunnel first (with a 3s timeout)
                     var localUploadSuccess = false
                     try {
                         withTimeoutOrNull(3000L) {
-                            val cfRes = RetrofitClient.cloudflareInstance.sendSensorDataBatch(batch)
+                            val cfRes = RetrofitClient.cloudflareInstance.sendSensorDataBatch(
+                                packets = batch,
+                                uploadTime = resolvedUploadTime
+                            )
                             localUploadSuccess = cfRes.isSuccessful
                         }
                     } catch (e: Exception) {
@@ -625,23 +640,61 @@ class DataLoggerHandler(
                     // Tell Render whether local PC already received this batch
                     val localHeaderValue = if (localUploadSuccess) "true" else "false"
 
-                    // Exponential backoff retry loop (up to 3 attempts per chunk) for main Render backend
-                    var uploadSuccess = false
-                    var attempt = 0
-                    while (!uploadSuccess && attempt < 3) {
-                        attempt++
-                        try {
-                            val renderRes = RetrofitClient.renderInstance.sendSensorDataBatch(batch, localHeaderValue)
-                            if (renderRes.isSuccessful) {
-                                uploadSuccess = true
-                            } else {
-                                Log.w(TAG, "Chunk $index attempt $attempt failed (HTTP ${renderRes.code()}), retrying...")
-                                delay(1000L * attempt)
+                    // Dispatch Render and AWS Serverless uploads concurrently per chunk with identical X-Upload-Time
+                    coroutineScope {
+                        val renderJob = async {
+                            var uploadSuccess = false
+                            var attempt = 0
+                            while (!uploadSuccess && attempt < 3) {
+                                attempt++
+                                try {
+                                    val renderRes = RetrofitClient.renderInstance.sendSensorDataBatch(
+                                        packets = batch,
+                                        localUploaded = localHeaderValue,
+                                        uploadTime = resolvedUploadTime
+                                    )
+                                    if (renderRes.isSuccessful) {
+                                        uploadSuccess = true
+                                    } else {
+                                        Log.w(TAG, "Render chunk $index attempt $attempt failed (HTTP ${renderRes.code()}), retrying...")
+                                        delay(1000L * attempt)
+                                    }
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Render chunk $index attempt $attempt network error: ${e.message}, retrying...")
+                                    delay(1000L * attempt)
+                                }
                             }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Chunk $index attempt $attempt network error: ${e.message}, retrying...")
-                            delay(1000L * attempt)
                         }
+
+                        val awsJob = async {
+                            var awsSuccess = false
+                            var attempt = 0
+                            while (!awsSuccess && attempt < 3) {
+                                attempt++
+                                try {
+                                    val awsRes = RetrofitClient.awsInstance.sendSensorDataBatch(
+                                        packets = batch,
+                                        localUploaded = null, // Omit X-Local-Uploaded for AWS
+                                        uploadTime = resolvedUploadTime,
+                                        apiKey = awsApiKey
+                                    )
+                                    if (awsRes.isSuccessful) { // Handles 200, 201, and 202 Accepted
+                                        awsSuccess = true
+                                    } else if (awsRes.code() == 401 || awsRes.code() == 403) {
+                                        Log.e(TAG, "AWS chunk $index rejected (HTTP ${awsRes.code()}): check AWS_INGESTION_API_KEY in local.properties")
+                                        break
+                                    } else {
+                                        Log.w(TAG, "AWS chunk $index attempt $attempt failed (HTTP ${awsRes.code()}), retrying...")
+                                        delay(1000L * attempt)
+                                    }
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "AWS chunk $index attempt $attempt network error: ${e.message}, retrying...")
+                                    delay(1000L * attempt)
+                                }
+                            }
+                        }
+
+                        awaitAll(renderJob, awsJob)
                     }
                 }
             } finally {

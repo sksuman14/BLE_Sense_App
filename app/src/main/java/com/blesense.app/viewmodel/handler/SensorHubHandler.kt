@@ -197,7 +197,7 @@ class SensorHubHandler(
                 name = devName,
                 address = logicalAddress,
                 rssi = rssi.toString(),
-                deviceId = sensorData?.deviceId ?: "Unknown",
+                deviceId = sensorData?.deviceId?.ifBlank { "N/A" } ?: "Unknown",
                 sensorData = sensorData,
                 scanRecordBytes = scanRecordBytes,
                 isScannable = isScannable,
@@ -391,20 +391,68 @@ class SensorHubHandler(
 
     private fun parseTempLoggerData(data: ByteArray?, deviceAddress: String, deviceName: String): SensorData.TempLoggerData? {
         if (data == null || data.size < 5) return null
-        val deviceId = data[0].toInt() and 0xFF
-        val tempInt = data[1].toInt() and 0xFF
-        val tempFrac = data[2].toInt() and 0xFF
-        val humInt = data[3].toInt() and 0xFF
-        val humFrac = data[4].toInt() and 0xFF
 
-        val temperature = "$tempInt.$tempFrac".toDoubleOrNull() ?: 0.0
-        val humidity = "$humInt.$humFrac".toDoubleOrNull() ?: 0.0
+        val isExtended = data.size >= 224
+        val deviceIdStr: String
+        var tempInt = 0
+        var tempFrac = 0
+        var humInt = 0
+        var humFrac = 0
+        var temperature = 0.0
+        var humidity = 0.0
+        var isValidReading = false
 
-        if (temperature in 5.0..60.0 && humidity in 10.0..99.0) {
+        if (isExtended) {
+            // Extended advertisement (224 bytes = 7 x 32-byte groups) does NOT broadcast any deviceId.
+            // Each 32-byte group starts directly with [tempInt, tempFrac, humInt, humFrac, ...].
+            deviceIdStr = ""
+            for (offset in 0 until minOf(data.size, 224) step 32) {
+                if (offset + 4 > data.size) break
+                val tInt = data[offset].toInt() and 0xFF
+                val tFrac = data[offset + 1].toInt() and 0xFF
+                val hInt = data[offset + 2].toInt() and 0xFF
+                val hFrac = data[offset + 3].toInt() and 0xFF
+                if (tInt == 0xFF && tFrac == 0xFF) continue
+                val t = tInt + tFrac / 100.0
+                val h = hInt + hFrac / 100.0
+                if (t in 5.0..60.0 && h in 10.0..99.0) {
+                    tempInt = tInt
+                    tempFrac = tFrac
+                    humInt = hInt
+                    humFrac = hFrac
+                    temperature = t
+                    humidity = h
+                    isValidReading = true
+                    break
+                }
+            }
+            // Fallback to Group 1 bytes even if out of nominal range so valid 224-byte packets are never dropped
+            if (!isValidReading) {
+                tempInt = data[0].toInt() and 0xFF
+                tempFrac = data[1].toInt() and 0xFF
+                humInt = data[2].toInt() and 0xFF
+                humFrac = data[3].toInt() and 0xFF
+                temperature = tempInt + tempFrac / 100.0
+                humidity = humInt + humFrac / 100.0
+                isValidReading = true
+            }
+        } else {
+            // Legacy short advertisement: byte 0 = deviceId, bytes 1..4 = tempInt, tempFrac, humInt, humFrac
+            deviceIdStr = (data[0].toInt() and 0xFF).toString()
+            tempInt = data[1].toInt() and 0xFF
+            tempFrac = data[2].toInt() and 0xFF
+            humInt = data[3].toInt() and 0xFF
+            humFrac = data[4].toInt() and 0xFF
+            temperature = tempInt + tempFrac / 100.0
+            humidity = humInt + humFrac / 100.0
+            isValidReading = temperature in 5.0..60.0 && humidity in 10.0..99.0
+        }
+
+        if (isValidReading) {
             val packet = SensorData.TempLoggerData(
-                deviceId = deviceId.toString(),
-                temperature = String.format("%.2f", temperature),
-                humidity = String.format("%.2f", humidity),
+                deviceId = deviceIdStr,
+                temperature = String.format(Locale.US, "%.2f", temperature),
+                humidity = String.format(Locale.US, "%.2f", humidity),
                 rawTemperature = (tempInt * 100 + tempFrac),
                 rawHumidity = (humInt * 100 + humFrac),
                 rawData = data.joinToString(" ") { "%02X".format(it) },

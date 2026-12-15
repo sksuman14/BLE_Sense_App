@@ -482,12 +482,14 @@ fun AdvertisingDataScreen(
                     advertisingText.pH                  to sd.pH.ifEmpty { "0" },
                     advertisingText.salinity            to "${sd.salinity.ifEmpty { "0" }} mg/L"
                 )
-                is SensorData.TempLoggerData -> listOf(
-                    "Device ID" to sd.deviceId,
-                    advertisingText.temperature to "${sd.temperature}°C",
-                    advertisingText.humidity    to "${sd.humidity}%",
-                    advertisingText.rawData     to sd.rawData
-                )
+                is SensorData.TempLoggerData -> buildList {
+                    if (sd.deviceId.isNotBlank()) {
+                        add("Device ID" to sd.deviceId)
+                    }
+                    add(advertisingText.temperature to "${sd.temperature}°C")
+                    add(advertisingText.humidity    to "${sd.humidity}%")
+                    add(advertisingText.rawData     to sd.rawData)
+                }
                 is SensorData.AmmoniaSensorData -> listOf(
                     advertisingText.ammonia to sd.ammonia
                 )
@@ -662,7 +664,7 @@ fun AdvertisingDataScreen(
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(600.dp),
+                            .heightIn(max = 620.dp),
                         shape = RoundedCornerShape(18.dp),
                         color = CardDark,
                         tonalElevation = 0.dp
@@ -1190,7 +1192,7 @@ private fun ResponsiveDataCards(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     // Smart Grid Layout
-                    val columns = if (otherData.size == 4) 2 else 3
+                    val columns = if (otherData.size == 4 || otherData.size == 2) 2 else 3
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         otherData.chunked(columns).forEach { rowItems ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -3759,13 +3761,22 @@ private fun ATRHStationDisplayLightPreview() {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// TempLogger display (unchanged logic, dark theme applied)
+// TempLogger display (extended advertisement: no deviceId/statistics, 15-min timestamps)
 // ══════════════════════════════════════════════════════════════════════════════
+private const val TEMPLOGGER_GROUP_INTERVAL_MS = 15 * 60 * 1000L
+private const val TEMPLOGGER_GROUPS_PER_PACKET = 7
+
+private fun formatTempLoggerTimestamp(timeMs: Long, anchorTimeMs: Long = timeMs): String {
+    val calTime = java.util.Calendar.getInstance().apply { timeInMillis = timeMs }
+    val calAnchor = java.util.Calendar.getInstance().apply { timeInMillis = anchorTimeMs }
+    val sameYear = calTime.get(java.util.Calendar.YEAR) == calAnchor.get(java.util.Calendar.YEAR)
+    val pattern = if (sameYear) "dd MMM, hh:mm a" else "dd MMM yyyy, hh:mm a"
+    return SimpleDateFormat(pattern, Locale.getDefault()).format(Date(timeMs))
+}
+
 @Composable
 fun TempLoggerDisplay(viewModel: BluetoothScanViewModel, deviceAddress: String, deviceId: String, deviceName: String) {
     val isDarkMode by ThemeManager.isDarkMode.collectAsState()
-    val CardDark = if (isDarkMode) BleSenseColors.CardDark else BleSenseColors.LightSurface
-    val CardDark2 = if (isDarkMode) BleSenseColors.CardDarkElevated else BleSenseColors.LightBackground
     val TextPrimary = if (isDarkMode) BleSenseColors.TextPrimary else BleSenseColors.LightTextPrimary
     val TextSecondary = if (isDarkMode) BleSenseColors.TextSecondary else BleSenseColors.LightTextSecondary
 
@@ -3789,6 +3800,10 @@ fun TempLoggerDisplay(viewModel: BluetoothScanViewModel, deviceAddress: String, 
         }
     }
 
+    val anchorTimeMs = remember(latestLargePacket?.timestamp, largePackets.size) {
+        latestLargePacket?.timestamp ?: System.currentTimeMillis()
+    }
+
     Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Device ${deviceAddress.takeLast(8)} Large Packets (${largePackets.size})", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
@@ -3798,7 +3813,7 @@ fun TempLoggerDisplay(viewModel: BluetoothScanViewModel, deviceAddress: String, 
                 }
             }
         }
-        Text("ID: $deviceId | ${deviceAddress.takeLast(8)}", color = TextSecondary, fontSize = 11.sp)
+        Text("MAC: ${deviceAddress.takeLast(8)} • 7 Groups × 15 min", color = TextSecondary, fontSize = 11.sp)
         Spacer(Modifier.height(12.dp))
 
         if (largePackets.isEmpty()) {
@@ -3808,50 +3823,38 @@ fun TempLoggerDisplay(viewModel: BluetoothScanViewModel, deviceAddress: String, 
             return
         }
 
-        val tempVals = largePackets.map { it.temperature.toFloatOrNull() ?: 0f }
-        val humVals  = largePackets.map { it.humidity.toFloatOrNull()    ?: 0f }
-        if (tempVals.isNotEmpty()) {
-            Surface(shape = RoundedCornerShape(12.dp), color = CardDark2, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text("Statistics (${largePackets.size} packets)", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        StatItem("Avg Temp",  "${String.format(Locale.US, "%.1f", tempVals.average())}°C", GreenAccent)
-                        StatItem("Min Temp",  "${String.format(Locale.US, "%.1f", tempVals.minOrNull()?:0f)}°C", BlueAccent)
-                        StatItem("Max Temp",  "${String.format(Locale.US, "%.1f", tempVals.maxOrNull()?:0f)}°C", RedAccent)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        StatItem("Avg Hum",   "${String.format(Locale.US, "%.1f", humVals.average())}%",  GreenAccent)
-                        StatItem("Min Hum",   "${String.format(Locale.US, "%.1f", humVals.minOrNull()?:0f)}%",  BlueAccent)
-                        StatItem("Max Hum",   "${String.format(Locale.US, "%.1f", humVals.maxOrNull()?:0f)}%",  RedAccent)
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
+        val indexedReversed = remember(largePackets) {
+            largePackets.withIndex().toList().reversed()
         }
 
-        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 500.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(largePackets.reversed()) { packet ->
-                TempLoggerPacketCard(packet = packet, index = largePackets.indexOf(packet)+1, isLatest = packet == latestLargePacket, deviceName = deviceName)
+        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val packetSpanMs = (TEMPLOGGER_GROUPS_PER_PACKET - 1).toLong() * TEMPLOGGER_GROUP_INTERVAL_MS
+            items(indexedReversed, key = { it.index }) { (packetIdx, packet) ->
+                val packetsBack = (largePackets.size - 1) - packetIdx
+                // Move back by Group 7's timestamp span (6 * 15 = 90 min) with no extra 15-min gap between packets
+                val packetLatestTimeMs = anchorTimeMs - (packetsBack.toLong() * packetSpanMs)
+                TempLoggerPacketCard(
+                    packet = packet,
+                    index = packetIdx + 1,
+                    isLatest = packet == latestLargePacket,
+                    deviceName = deviceName,
+                    packetLatestTimeMs = packetLatestTimeMs,
+                    anchorTimeMs = anchorTimeMs
+                )
             }
         }
     }
 }
 
 @Composable
-private fun StatItem(label: String, value: String, color: Color) {
-    val isDarkMode by ThemeManager.isDarkMode.collectAsState()
-    val TextSecondary = if (isDarkMode) BleSenseColors.TextSecondary else BleSenseColors.LightTextSecondary
-
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, fontSize = 9.sp, color = TextSecondary)
-        Text(value, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = color)
-    }
-}
-
-@Composable
-private fun TempLoggerPacketCard(packet: SensorData.TempLoggerData, index: Int, isLatest: Boolean, deviceName: String) {
+private fun TempLoggerPacketCard(
+    packet: SensorData.TempLoggerData,
+    index: Int,
+    isLatest: Boolean,
+    deviceName: String,
+    packetLatestTimeMs: Long,
+    anchorTimeMs: Long
+) {
     val isDarkMode by ThemeManager.isDarkMode.collectAsState()
     val CardDark = if (isDarkMode) BleSenseColors.CardDark else BleSenseColors.LightSurface
     val CardDark2 = if (isDarkMode) BleSenseColors.CardDarkElevated else BleSenseColors.LightBackground
@@ -3863,6 +3866,10 @@ private fun TempLoggerPacketCard(packet: SensorData.TempLoggerData, index: Int, 
     val actualByteCount = remember(packet.rawData) {
         packet.rawData.split(" ").filter { it.isNotBlank() }.count { it.isNotEmpty() && it != " " }
     }
+    val packetOldestTimeMs = packetLatestTimeMs - ((TEMPLOGGER_GROUPS_PER_PACKET - 1) * TEMPLOGGER_GROUP_INTERVAL_MS)
+    val packetTimeRange = remember(packetLatestTimeMs, anchorTimeMs) {
+        "${formatTempLoggerTimestamp(packetOldestTimeMs, anchorTimeMs)}  →  ${formatTempLoggerTimestamp(packetLatestTimeMs, anchorTimeMs)}"
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -3872,16 +3879,50 @@ private fun TempLoggerPacketCard(packet: SensorData.TempLoggerData, index: Int, 
         tonalElevation = if (isLatest) 6.dp else 0.dp
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    Text("$deviceName · Packet #$index", color = BlueAccent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    if (isLatest) {
-                        Box(modifier = Modifier.background(GreenMuted, RoundedCornerShape(20.dp)).padding(horizontal = 8.dp, vertical = 2.dp)) {
-                            Text("LATEST", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = GreenAccent)
-                        }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "$deviceName · Packet #$index",
+                    color = BlueAccent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isLatest) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .background(GreenMuted, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text("LATEST", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = GreenAccent)
                     }
                 }
-                Text("Device ${packet.deviceId}", color = TextSecondary, fontSize = 11.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(BlueAccent.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                    .border(1.dp, BlueAccent.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.AccessTime, contentDescription = null, tint = BlueAccent, modifier = Modifier.size(13.dp))
+                Text(
+                    text = packetTimeRange,
+                    color = BlueAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
             Spacer(Modifier.height(10.dp))
             Surface(
@@ -3909,7 +3950,14 @@ private fun TempLoggerPacketCard(packet: SensorData.TempLoggerData, index: Int, 
                             val groups = parseTempLoggerRawDataIntoByteGroups(packet.rawData)
                             LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(groups) { idx, group ->
-                                    TempLoggerByteGroupItem(groupNumber = idx+1, bytes = group, modifier = Modifier.fillMaxWidth())
+                                    val groupTimeMs = packetLatestTimeMs - (idx.toLong() * TEMPLOGGER_GROUP_INTERVAL_MS)
+                                    TempLoggerByteGroupItem(
+                                        groupNumber = idx + 1,
+                                        bytes = group,
+                                        groupTimeMs = groupTimeMs,
+                                        anchorTimeMs = anchorTimeMs,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
                             }
                         }
@@ -3924,7 +3972,13 @@ private fun TempLoggerPacketCard(packet: SensorData.TempLoggerData, index: Int, 
 // TempLogger byte group item (dark theme applied)
 // ══════════════════════════════════════════════════════════════════════════════
 @Composable
-fun TempLoggerByteGroupItem(groupNumber: Int, bytes: List<String>, modifier: Modifier = Modifier) {
+fun TempLoggerByteGroupItem(
+    groupNumber: Int,
+    bytes: List<String>,
+    groupTimeMs: Long = System.currentTimeMillis(),
+    anchorTimeMs: Long = groupTimeMs,
+    modifier: Modifier = Modifier
+) {
     val isDarkMode by ThemeManager.isDarkMode.collectAsState()
     val CardDark = if (isDarkMode) BleSenseColors.CardDark else BleSenseColors.LightSurface
     val CardDark2 = if (isDarkMode) BleSenseColors.CardDarkElevated else BleSenseColors.LightBackground
@@ -3935,27 +3989,30 @@ fun TempLoggerByteGroupItem(groupNumber: Int, bytes: List<String>, modifier: Mod
     val hasValidData    = displayBytes.any { it != "00" && it != "--" }
     val isEmptyGroup    = displayBytes.all { it == "--" }
     val (temperature, humidity) = remember(displayBytes) { extractTempHumidityFromGroup(displayBytes) }
+    val groupTimeLabel  = remember(groupTimeMs, anchorTimeMs) { formatTempLoggerTimestamp(groupTimeMs, anchorTimeMs) }
 
     Surface(modifier = modifier, shape = RoundedCornerShape(10.dp),
         color  = if (hasValidData) CardDark else CardDark2,
         border = BorderStroke(1.dp, if (hasValidData) DividerDark else CardDark2)
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    Text(if (isEmptyGroup) "Group $groupNumber (Empty)" else "Group $groupNumber",
-                        color = if (hasValidData) BlueAccent else TextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    if (hasValidData && temperature != "--" && humidity != "--") {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("🌡️ $temperature", color = RedAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            Text("💧 $humidity",    color = BlueAccent,  fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    } else if (!isEmptyGroup) {
-                        Text("Bytes ${(groupNumber-1)*32+1}–${groupNumber*32}", color = TextSecondary, fontSize = 9.sp)
-                    }
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isEmptyGroup) "Group $groupNumber (Empty)" else "Group $groupNumber",
+                    color = if (hasValidData) BlueAccent else TextSecondary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
                 val seqNum = displayBytes.getOrNull(31)?.toIntOrNull(16) ?: groupNumber
                 if (!isEmptyGroup) {
+                    Spacer(Modifier.width(8.dp))
                     Box(modifier = Modifier.background(
                         if (seqNum == groupNumber) GreenAccent.copy(0.15f) else YellowAccent.copy(0.15f),
                         CircleShape
@@ -3964,6 +4021,33 @@ fun TempLoggerByteGroupItem(groupNumber: Int, bytes: List<String>, modifier: Mod
                             color = if (seqNum == groupNumber) GreenAccent else YellowAccent,
                             fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    if (hasValidData && temperature != "--" && humidity != "--") {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("🌡️ $temperature", color = RedAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("💧 $humidity",    color = BlueAccent,  fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (!isEmptyGroup) {
+                        Text("Bytes ${(groupNumber-1)*32+1}–${groupNumber*32}", color = TextSecondary, fontSize = 10.sp)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .background(TextSecondary.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Default.AccessTime, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(10.dp))
+                    Text(groupTimeLabel, color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
             if (hasValidData) {
@@ -5140,6 +5224,46 @@ private fun exportDataToCSV(context: Context, uri: Uri, viewModel: BluetoothScan
         withContext(Dispatchers.IO) {
             try {
                 context.contentResolver.openOutputStream(uri)?.use { os ->
+                    val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
+                    // Quoted "dd MMM yyyy, hh:mm:ss a" prevents PC Excel from auto-converting fractional timestamps into mm:ss.0
+                    val tempLoggerCsvDf = SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault())
+
+                    // TempLogger Extended Advertisement Export: expand each 224-byte packet into its 7 x 15-min groups
+                    val tempLoggerPackets = viewModel.tempLoggerPacketHistory.value[deviceAddress].orEmpty()
+                    val largePackets = tempLoggerPackets.filter { p ->
+                        p.rawData.split(" ").filter { it.isNotBlank() }.size >= 224
+                    }
+                    if (currentSensorData is SensorData.TempLoggerData && largePackets.isNotEmpty()) {
+                        val anchorTimeMs = largePackets.last().timestamp
+                        val packetSpanMs = (TEMPLOGGER_GROUPS_PER_PACKET - 1).toLong() * TEMPLOGGER_GROUP_INTERVAL_MS
+                        os.write("Timestamp,Device Name,Device Address,Packet #,Group #,Sequence,Temperature (°C),Humidity (%),Group Raw Hex\n".toByteArray())
+
+                        for (packetIdx in largePackets.indices.reversed()) {
+                            val packet = largePackets[packetIdx]
+                            val packetsBack = (largePackets.size - 1) - packetIdx
+                            val packetLatestTimeMs = anchorTimeMs - (packetsBack.toLong() * packetSpanMs)
+                            val groups = parseTempLoggerRawDataIntoByteGroups(packet.rawData)
+
+                            groups.forEachIndexed { groupIdx, group ->
+                                val hasValidData = group.any { it != "00" && it != "--" }
+                                if (!hasValidData) return@forEachIndexed
+
+                                val groupTimeMs = packetLatestTimeMs - (groupIdx.toLong() * TEMPLOGGER_GROUP_INTERVAL_MS)
+                                val (tempStr, humStr) = extractTempHumidityFromGroup(group)
+                                val cleanTemp = tempStr.replace("°C", "").trim()
+                                val cleanHum = humStr.replace("%", "").trim()
+                                val seqHex = group.getOrNull(31) ?: "--"
+                                val groupHex = group.joinToString(" ")
+                                val formattedTs = tempLoggerCsvDf.format(Date(groupTimeMs))
+
+                                val line = "\"$formattedTs\",$deviceName,$deviceAddress,${packetIdx + 1},${groupIdx + 1},$seqHex,$cleanTemp,$cleanHum,\"$groupHex\"\n"
+                                os.write(line.toByteArray())
+                            }
+                            os.flush()
+                        }
+                        return@use
+                    }
+
                     val history = viewModel.getHistory(deviceAddress).toMutableList()
                     if (history.isEmpty()) {
                         val fallbackData = currentSensorData ?: viewModel.devices.value.find { it.address == deviceAddress }?.sensorData
@@ -5148,7 +5272,12 @@ private fun exportDataToCSV(context: Context, uri: Uri, viewModel: BluetoothScan
                         }
                     }
                     if (history.isEmpty()) return@use
-                    val header = StringBuilder("Timestamp,Device Name,Device Address,Node ID,")
+                    val isTempLoggerLegacy = history.first().sensorData is SensorData.TempLoggerData
+                    val header = if (isTempLoggerLegacy) {
+                        StringBuilder("Timestamp,Device Name,Device Address,")
+                    } else {
+                        StringBuilder("Timestamp,Device Name,Device Address,Node ID,")
+                    }
                     when (history.first().sensorData) {
                         is SensorData.SHT40Data         -> header.append("Temperature (°C),Humidity (%)")
                         is SensorData.LIS3DHData       -> header.append("X-Axis (m/s²),Y-Axis (m/s²),Z-Axis (m/s²)")
@@ -5167,9 +5296,12 @@ private fun exportDataToCSV(context: Context, uri: Uri, viewModel: BluetoothScan
                     }
                     header.append(",Raw Data\n")
                     os.write(header.toString().toByteArray())
-                    val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
                     history.forEachIndexed { i, entry ->
-                        val row = StringBuilder("${df.format(Date(entry.timestamp))},$deviceName,$deviceAddress,$deviceId,")
+                        val row = if (isTempLoggerLegacy) {
+                            StringBuilder("\"${tempLoggerCsvDf.format(Date(entry.timestamp))}\",$deviceName,$deviceAddress,")
+                        } else {
+                            StringBuilder("${df.format(Date(entry.timestamp))},$deviceName,$deviceAddress,$deviceId,")
+                        }
                         var mfgPayload: ByteArray? = null
                         when (val sd = entry.sensorData) {
                             is SensorData.SHT40Data         -> { row.append("${sd.temperature},${sd.humidity}"); mfgPayload = extractExactMfgData(entry.rawData, 8) }
